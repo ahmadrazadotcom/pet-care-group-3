@@ -72,3 +72,53 @@ def test_us09_reminders(db):
     add_appointment(db,1,pet,'Later Vet','2026-12-04T10:30')
     add_appointment(db,2,other,'Other Vet','2026-11-26T10:30')
     assert [(r['title'],r['status']) for r in reminders(db,1,date(2026,11,25))]==[('Medication','Overdue'),('Today Vet','Upcoming'),('Tomorrow Vet','Upcoming')]
+
+
+def test_us06_edit_and_delete_care(db):
+    pet=save_pet(db,1,'Milo','Dog')
+    add_care(db,1,pet,'Vaccination','2026-11-20',due_date='2026-11-25')
+    rid=db.execute('SELECT id FROM care').fetchone()['id']
+    add_care(db,1,pet,'Medication','2026-11-21','Updated','2026-11-26',record_id=rid)
+    assert owned_record(db,1,pet,rid,'care')['notes']=='Updated'
+    assert reminders(db,1,date(2026,11,25))[0]['due']=='2026-11-26'
+    with pytest.raises(PermissionError): delete_care(db,2,pet,rid)
+    with pytest.raises(PermissionError): add_care(db,2,pet,'Medication','2026-11-21',record_id=rid)
+    with pytest.raises(ValueError): add_care(db,1,pet,'Medication','2026-11-21',due_date='2026-11-20',record_id=rid)
+    delete_care(db,1,pet,rid)
+    assert not owned_record(db,1,pet,rid,'care')
+    assert not reminders(db,1,date(2026,11,25))
+
+
+def test_us08_edit_and_cancel_appointment(db):
+    pet=save_pet(db,1,'Milo','Dog')
+    add_appointment(db,1,pet,'Sample Vet','2026-11-25T10:30')
+    rid=db.execute('SELECT id FROM appointments').fetchone()['id']
+    add_appointment(db,1,pet,'New Vet','2026-11-26T09:00',record_id=rid)
+    assert reminders(db,1,date(2026,11,25))[0]['due']=='2026-11-26T09:00'
+    with pytest.raises(PermissionError): cancel_appointment(db,2,pet,rid)
+    with pytest.raises(PermissionError): add_appointment(db,2,pet,'Vet','2026-11-26T09:00',record_id=rid)
+    cancel_appointment(db,1,pet,rid)
+    assert owned_record(db,1,pet,rid,'appointments')['status']=='cancelled'
+    assert not reminders(db,1,date(2026,11,25))
+    with pytest.raises(PermissionError): add_appointment(db,1,pet,'Vet','2026-11-26T09:00',record_id=rid)
+
+
+def test_record_id_cannot_cross_pet(db):
+    one=save_pet(db,1,'Milo','Dog'); two=save_pet(db,1,'Kit','Cat')
+    add_care(db,1,one,'Other','2026-11-20')
+    add_appointment(db,1,one,'Vet','2026-11-26T09:00')
+    with pytest.raises(PermissionError): delete_care(db,1,two,1)
+    with pytest.raises(PermissionError): cancel_appointment(db,1,two,1)
+
+
+def test_backup_restore(db,tmp_path):
+    pet=save_pet(db,1,'Milo','Dog')
+    add_care(db,1,pet,'Other','2026-11-20')
+    backup=connect(tmp_path/'backup.sqlite3')
+    db.backup(backup); backup.close()
+    restored=connect(tmp_path/'backup.sqlite3')
+    try:
+        assert owned_pet(restored,1,pet)['name']=='Milo'
+        assert restored.execute('SELECT kind FROM care').fetchone()['kind']=='Other'
+        assert restored.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+    finally: restored.close()

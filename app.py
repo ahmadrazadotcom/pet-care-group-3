@@ -4,7 +4,8 @@ from functools import wraps
 from pathlib import Path
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from core import (CARE_TYPES, connect, init_db, register_user, authenticate, owned_pet,
-                  save_pet, add_care, add_appointment, reminders)
+                  save_pet, add_care, add_appointment, reminders, owned_record,
+                  delete_care, cancel_appointment)
 
 
 def create_app(config=None):
@@ -25,6 +26,22 @@ def create_app(config=None):
     def close_db(error=None):
         db = g.pop('db',None)
         if db: db.close()
+
+    @app.after_request
+    def secure_headers(response):
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        response.headers['Cache-Control'] = 'no-store'
+        if app.config['SESSION_COOKIE_SECURE']:
+            response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+        return response
+
+    @app.get('/health')
+    def health():
+        database().execute('SELECT 1').fetchone()
+        return {'status': 'ok'}
 
     @app.context_processor
     def csrf_context():
@@ -104,24 +121,63 @@ def create_app(config=None):
         return render_template('pet.html',pet=pet,care=care,appointments=appointments)
 
     @app.route('/pets/<int:pet_id>/care/new',methods=['GET','POST'])
+    @app.route('/pets/<int:pet_id>/care/<int:record_id>/edit',methods=['GET','POST'])
     @login_required
-    def care_form(pet_id):
+    def care_form(pet_id, record_id=None):
         pet = pet_or_404(pet_id)
+        record = owned_record(database(),session['user_id'],pet_id,record_id,'care') if record_id is not None else None
+        if record_id is not None and not record: abort(404)
         if request.method=='POST':
-            try: add_care(database(),session['user_id'],pet_id,request.form.get('kind',''),request.form.get('care_date',''),request.form.get('notes',''),request.form.get('due_date',''))
+            try: add_care(database(),session['user_id'],pet_id,request.form.get('kind',''),request.form.get('care_date',''),request.form.get('notes',''),request.form.get('due_date',''),record_id=record_id)
             except ValueError as err: flash(str(err),'error')
             else: flash('Care record saved.','success'); return redirect(url_for('pet_detail',pet_id=pet_id))
-        return render_template('record.html',pet=pet,is_care=True,types=CARE_TYPES)
+        return render_template('record.html',pet=pet,is_care=True,types=CARE_TYPES,record=record)
 
     @app.route('/pets/<int:pet_id>/appointments/new',methods=['GET','POST'])
+    @app.route('/pets/<int:pet_id>/appointments/<int:record_id>/edit',methods=['GET','POST'])
     @login_required
-    def appointment_form(pet_id):
+    def appointment_form(pet_id, record_id=None):
         pet = pet_or_404(pet_id)
+        record = owned_record(database(),session['user_id'],pet_id,record_id,'appointments') if record_id is not None else None
+        if record_id is not None and (not record or record['status'] != 'active'): abort(404)
         if request.method=='POST':
-            try: add_appointment(database(),session['user_id'],pet_id,request.form.get('clinic',''),request.form.get('visit_at',''),request.form.get('notes',''))
+            try: add_appointment(database(),session['user_id'],pet_id,request.form.get('clinic',''),request.form.get('visit_at',''),request.form.get('notes',''),record_id=record_id)
             except ValueError as err: flash(str(err),'error')
             else: flash('Appointment saved.','success'); return redirect(url_for('pet_detail',pet_id=pet_id))
-        return render_template('record.html',pet=pet,is_care=False)
+        return render_template('record.html',pet=pet,is_care=False,record=record)
+    @app.route('/pets/<int:pet_id>/care/<int:record_id>/delete',methods=['GET','POST'])
+    @login_required
+    def care_delete(pet_id, record_id):
+        pet = pet_or_404(pet_id)
+        record = owned_record(database(),session['user_id'],pet_id,record_id,'care')
+        if not record: abort(404)
+        if request.method == 'POST':
+            delete_care(database(),session['user_id'],pet_id,record_id)
+            flash('Care record deleted.','success')
+            return redirect(url_for('pet_detail',pet_id=pet_id))
+        return render_template('confirm.html',pet=pet,action='Delete care record',description=record['kind'])
+
+    @app.route('/pets/<int:pet_id>/appointments/<int:record_id>/cancel',methods=['GET','POST'])
+    @login_required
+    def appointment_cancel(pet_id, record_id):
+        pet = pet_or_404(pet_id)
+        record = owned_record(database(),session['user_id'],pet_id,record_id,'appointments')
+        if not record or record['status'] != 'active': abort(404)
+        if request.method == 'POST':
+            cancel_appointment(database(),session['user_id'],pet_id,record_id)
+            flash('Appointment cancelled.','success')
+            return redirect(url_for('pet_detail',pet_id=pet_id))
+        return render_template('confirm.html',pet=pet,action='Cancel appointment',description=record['clinic'])
+
+    @app.errorhandler(400)
+    @app.errorhandler(404)
+    @app.errorhandler(500)
+    def error_page(error):
+        messages = {400:'The request could not be accepted. Please try again.',
+                    404:'This page or record could not be found.',
+                    500:'Something went wrong. Please try again later.'}
+        return render_template('error.html',message=messages[error.code]),error.code
+
     return app
 
 app = create_app()
