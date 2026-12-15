@@ -1,0 +1,3 @@
+{% extends 'base.html' %}{% block title %}{{ action }}{% endblock %}{% block content %}
+<section class="panel form-panel"><h1>{{ action }}</h1><p>Confirm this change for {{ pet.name }}: {{ description }}.</p>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ action }}</button> <a href="{{ url_for('pet_detail',pet_id=pet.id) }}">Go back</a></form></section>{% endblock %}

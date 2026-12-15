@@ -1,5 +1,7 @@
 name: Pet Care CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -8,6 +10,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pip-audit
+      - run: python -m compileall -q app.py core.py
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest -v --cov=core --cov=app --cov-report=term-missing
+      - run: python -m pip_audit
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.ENABLE_SSH_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    concurrency: pet-care-deploy
+    steps:
+      - name: Deploy passing commit
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          USERNAME: ${{ vars.DEPLOY_USER }}
+          PROJECT: ${{ vars.DEPLOY_PATH }}
+          VENV: ${{ vars.DEPLOY_VENV }}
+          WSGI: ${{ vars.DEPLOY_WSGI }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes "$USERNAME@$HOST" "bash -s -- $(printf '%q ' "$PROJECT" "$VENV" "$WSGI" "$SHA")" <<'REMOTE'
+          set -eu
+          cd "$1"
+          git fetch origin --tags
+          git checkout --detach "$4"
+          "$2/bin/python" -m pip install -r requirements.txt
+          touch "$3"
+          git rev-parse HEAD
+          REMOTE
